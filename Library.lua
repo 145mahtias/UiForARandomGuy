@@ -10,8 +10,9 @@
       * one accent color drives every highlight (Config.Accent / Library:SetAccent)
       * font: ProggyClean, 12px (see Config.FontFileName / Config.FontUrl)
       * watermark and keybind list share one panel style (accent top line, soft body gradient)
-      * keybind list: three aligned columns (state square, name, [key] mode),
-        horizontally centered above the middle of the screen (Config.KeybindListPosition)
+      * keybind list: LinoriaLib layout, one line per bind "[E] Name (Mode)", white when
+        active / grey when off, centered above the middle of the screen (Config.KeybindListPosition)
+      * default theme is black and white (Config.Accent = white)
 
     Executor functions used if present (everything else falls back):
       gethui, getgenv, writefile, isfile, isfolder, makefolder, getcustomasset, syn.protect_gui
@@ -45,7 +46,7 @@ local Config = {
     FontSize = 12,
     GuiName = "ImUI",
     ToggleKey = Enum.KeyCode.RightShift, -- show/hide windows
-    Accent = Color3.fromRGB(120, 160, 255),
+    Accent = Color3.fromRGB(255, 255, 255),   -- black & white theme; any Color3 works
     BorderRotation = 45,                 -- gradient angle of outlines (degrees)
     AnimateBorder = false,               -- slowly rotate outline gradients
     FlatControlBorders = true,           -- toggle boxes and sliders: solid outline, no gradient
@@ -55,7 +56,7 @@ local Config = {
     WatermarkPosition = UDim2.fromOffset(10, 10),
     KeybindListAnchor = Vector2.new(0.5, 0),
     KeybindListPosition = UDim2.fromScale(0.5, 0.3), -- centered, above the middle
-    KeybindListMinWidth = 150,
+    KeybindListMinWidth = 170,
     KeybindListOnlyActive = false,       -- true: list only keybinds that are currently on
 }
 
@@ -519,17 +520,22 @@ end)
 
 ----------------------------------------------------------------------
 -- Watermark
+-- Fixed height, width fitted to the text (no AutomaticSize, so nothing can feed back and balloon).
 ----------------------------------------------------------------------
 do
     local outer, inner = makePanel({
-        AutomaticSize = AS.XY,
+        Size = UDim2.fromOffset(120, 24),
         Position = Config.WatermarkPosition,
     })
     outer.Active = true
-    padding(inner, 9, 9, 6, 4)
     local label = text(inner, "", {
-        Size = UDim2.new(), AutomaticSize = AS.XY, RichText = true, TextColor3 = Theme.Text,
+        Size = UDim2.new(1, -18, 1, -2), Position = UDim2.fromOffset(9, 2),
+        RichText = true, TextColor3 = Theme.Text,
     })
+    local function fit()
+        outer.Size = UDim2.fromOffset(math.ceil(label.TextBounds.X) + 18 + 2, 24)
+    end
+    label:GetPropertyChangedSignal("TextBounds"):Connect(fit)
     makeDraggable(outer, outer)
     Library.Watermark = {
         Frame = outer, Label = label, Text = Config.WatermarkText,
@@ -565,97 +571,97 @@ end
 Library:_UpdateWatermark()
 
 ----------------------------------------------------------------------
--- Keybind list (same panel style as the watermark, above the middle)
---   [state square]  name          [key] mode
--- Three columns auto-size independently, so rows always line up.
+-- Keybind list (LinoriaLib layout, same panel as the watermark)
+--   header "keybinds" / divider / one line per bind:  [E] Feature A (Toggle)
+--   active = white text + 2px tick, inactive = grey.
+-- Explicitly sized from measured text: the first version used AutomaticSize with
+-- scale-sized children, which made the panel balloon to the full screen width.
 ----------------------------------------------------------------------
+local KB_HEADER, KB_ROW, KB_VPAD, KB_HPAD, KB_TEXT_X = 22, 14, 6, 8, 10
+
 do
+    local minW = Config.KeybindListMinWidth
     local outer, inner = makePanel({
-        AutomaticSize = AS.XY,
+        Size = UDim2.fromOffset(minW, KB_HEADER + 1 + KB_VPAD * 2 + KB_ROW + 2),
         Position = Config.KeybindListPosition,
         AnchorPoint = Config.KeybindListAnchor,
     })
-    new("UISizeConstraint", { MinSize = Vector2.new(Config.KeybindListMinWidth, 0), Parent = inner })
-    new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = inner })
-
     local header = new("Frame", {
-        Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, LayoutOrder = 1, Active = true, Parent = inner,
+        Size = UDim2.new(1, 0, 0, KB_HEADER), BackgroundTransparency = 1, Active = true, Parent = inner,
     })
     text(header, "keybinds", {
         Size = UDim2.new(1, 0, 1, -2), Position = UDim2.fromOffset(0, 2),
         TextXAlignment = TXA.Center, TextColor3 = Theme.White,
     })
-    divider(inner, UDim2.new(1, 0, 0, 1)).LayoutOrder = 2
-
+    divider(inner, UDim2.new(1, 0, 0, 1), UDim2.fromOffset(0, KB_HEADER))
     local body = new("Frame", {
-        Size = UDim2.new(), AutomaticSize = AS.XY, BackgroundTransparency = 1, LayoutOrder = 3, Parent = inner,
+        Size = UDim2.new(1, 0, 1, -(KB_HEADER + 1)), Position = UDim2.fromOffset(0, KB_HEADER + 1),
+        BackgroundTransparency = 1, Parent = inner,
     })
-    padding(body, 9, 9, 6, 6)
-    new("UIListLayout", {
-        FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8),
-        SortOrder = Enum.SortOrder.LayoutOrder, Parent = body,
-    })
-
-    local function column(order, fixedWidth)
-        local col = new("Frame", {
-            Size = UDim2.fromOffset(fixedWidth or 0, 0),
-            AutomaticSize = fixedWidth and AS.Y or AS.XY,
-            BackgroundTransparency = 1, LayoutOrder = order, Parent = body,
-        })
-        new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = col })
-        return col
-    end
-
     makeDraggable(header, outer)
     Library.KeybindList = {
-        Frame = outer,
-        Dots = column(1, 6),
-        Names = column(2),
-        Keys = column(3),
-        OnlyActive = Config.KeybindListOnlyActive,
+        Frame = outer, Body = body, Labels = {}, Rows = 1,
+        MinWidth = minW, OnlyActive = Config.KeybindListOnlyActive,
     }
+end
+
+function Library:_FitKeybindList()
+    local kl = self.KeybindList
+    if not kl then return end
+    local widest = 0
+    for _, lbl in ipairs(kl.Labels) do
+        if lbl.Parent then
+            widest = math.max(widest, lbl.TextBounds.X)
+        end
+    end
+    local w = math.max(kl.MinWidth, math.ceil(widest) + KB_TEXT_X + KB_HPAD * 2 + 2)
+    local h = KB_HEADER + 1 + KB_VPAD * 2 + math.max(kl.Rows, 1) * KB_ROW + 2
+    kl.Frame.Size = UDim2.fromOffset(w, h)
 end
 
 function Library:RefreshKeybindList()
     local kl = self.KeybindList
     if not kl then return end
-    for _, col in ipairs({ kl.Dots, kl.Names, kl.Keys }) do
-        for _, c in ipairs(col:GetChildren()) do
-            if not c:IsA("UIListLayout") then
-                c:Destroy()
-            end
-        end
+    for _, c in ipairs(kl.Body:GetChildren()) do
+        c:Destroy()
     end
+    kl.Labels = {}
     local count = 0
+
+    local function addRow(str, active)
+        count += 1
+        local row = new("Frame", {
+            Size = UDim2.new(1, 0, 0, KB_ROW), BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(0, KB_VPAD + (count - 1) * KB_ROW), Parent = kl.Body,
+        })
+        if active then
+            new("Frame", {
+                Size = UDim2.fromOffset(2, 8), Position = UDim2.fromOffset(KB_HPAD, 3),
+                BackgroundColor3 = Theme.Accent, Parent = row,
+            })
+        end
+        local lbl = text(row, str, {
+            Size = UDim2.new(1, -(KB_HPAD * 2 + KB_TEXT_X), 1, 0),
+            Position = UDim2.fromOffset(KB_HPAD + KB_TEXT_X, 0),
+            TextColor3 = active and Theme.White or Theme.TextDim,
+        })
+        table.insert(kl.Labels, lbl)
+        lbl:GetPropertyChangedSignal("TextBounds"):Connect(function() self:_FitKeybindList() end)
+    end
+
     for _, kb in ipairs(self.Keybinds) do
         if kb.Key ~= nil then
             local active = kb:GetState()
             if active or not kl.OnlyActive then
-                count += 1
-                local cell = new("Frame", {
-                    Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1, LayoutOrder = count, Parent = kl.Dots,
-                })
-                new("Frame", {
-                    Size = UDim2.fromOffset(6, 6), AnchorPoint = Vector2.new(0.5, 0.5),
-                    Position = UDim2.fromScale(0.5, 0.5),
-                    BackgroundColor3 = active and Theme.Accent or Theme.Off, Parent = cell,
-                })
-                text(kl.Names, kb.Name, {
-                    Size = UDim2.fromOffset(0, 14), AutomaticSize = AS.X, LayoutOrder = count,
-                    TextColor3 = active and Theme.White or Theme.TextDim,
-                })
-                text(kl.Keys, string.format("[%s] %s", keyName(kb.Key), kb.Mode:lower()), {
-                    Size = UDim2.fromOffset(0, 14), AutomaticSize = AS.X, LayoutOrder = count,
-                    TextColor3 = active and Theme.Accent or Theme.TextFaint,
-                })
+                addRow(string.format("[%s] %s (%s)", keyName(kb.Key), kb.Name, kb.Mode), active)
             end
         end
     end
     if count == 0 then
-        text(kl.Names, kl.OnlyActive and "no active keybinds" or "nothing bound", {
-            Size = UDim2.fromOffset(0, 14), AutomaticSize = AS.X, TextColor3 = Theme.TextFaint,
-        })
+        addRow(kl.OnlyActive and "no active keybinds" or "nothing bound", false)
     end
+    kl.Rows = count
+    self:_FitKeybindList()
 end
 
 function Library:SetKeybindListVisible(v)
