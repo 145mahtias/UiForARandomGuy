@@ -10,8 +10,9 @@
       * one accent color drives every highlight (Config.Accent / Library:SetAccent)
       * font: ProggyClean, 12px (see Config.FontFileName / Config.FontUrl)
       * watermark and keybind list share one panel style (accent top line, soft body gradient)
-      * keybind list: LinoriaLib layout, one line per bind "[E] Name (Mode)", white when
-        active / grey when off, centered above the middle of the screen (Config.KeybindListPosition)
+      * keybind list: LinoriaLib behavior ("[E] Name (Mode)", width from text, accent when
+        active / dim when off) in ImUI's design, centered above the middle of the screen
+        (Config.KeybindListPosition; Linoria's own spot is Anchor (0,0.5), Position (0,10,0.5,0))
       * default theme is black and white (Config.Accent = white)
 
     Executor functions used if present (everything else falls back):
@@ -56,7 +57,7 @@ local Config = {
     WatermarkPosition = UDim2.fromOffset(10, 10),
     KeybindListAnchor = Vector2.new(0.5, 0),
     KeybindListPosition = UDim2.fromScale(0.5, 0.3), -- centered, above the middle
-    KeybindListMinWidth = 170,
+    KeybindListMinWidth = 170,       -- LinoriaLib uses 210
     KeybindListOnlyActive = false,       -- true: list only keybinds that are currently on
 }
 
@@ -571,36 +572,39 @@ end
 Library:_UpdateWatermark()
 
 ----------------------------------------------------------------------
--- Keybind list (LinoriaLib layout, same panel as the watermark)
---   header "keybinds" / divider / one line per bind:  [E] Feature A (Toggle)
---   active = white text + 2px tick, inactive = grey.
--- Explicitly sized from measured text: the first version used AutomaticSize with
--- scale-sized children, which made the panel balloon to the full screen width.
+-- Keybind list - LinoriaLib behavior, ImUI design.
+--   From LinoriaLib: row text "[E] Name (Mode)", width = max(widest text + padding, min width),
+--   height grows with the number of rows, active row = accent color, inactive = dim.
+--   From ImUI: gradient outline, accent top line, groupbox-style title (accent tick + white
+--   text + gradient divider), ProggyClean font with no text stroke (keeps the pixel font crisp).
+-- Sized explicitly from measured text (no AutomaticSize): the first version used AutomaticSize
+-- with scale-sized children, which made the panel balloon to the full screen width.
 ----------------------------------------------------------------------
-local KB_HEADER, KB_ROW, KB_VPAD, KB_HPAD, KB_TEXT_X = 22, 14, 6, 8, 10
+local KB_TITLE, KB_ROW, KB_PAD, KB_TEXT_X = 22, 16, 4, 9
 
 do
     local minW = Config.KeybindListMinWidth
     local outer, inner = makePanel({
-        Size = UDim2.fromOffset(minW, KB_HEADER + 1 + KB_VPAD * 2 + KB_ROW + 2),
+        Size = UDim2.fromOffset(minW, KB_TITLE + 3),
         Position = Config.KeybindListPosition,
         AnchorPoint = Config.KeybindListAnchor,
     })
     local header = new("Frame", {
-        Size = UDim2.new(1, 0, 0, KB_HEADER), BackgroundTransparency = 1, Active = true, Parent = inner,
+        Size = UDim2.new(1, 0, 0, KB_TITLE), BackgroundTransparency = 1, Active = true, Parent = inner,
     })
-    text(header, "keybinds", {
-        Size = UDim2.new(1, 0, 1, -2), Position = UDim2.fromOffset(0, 2),
-        TextXAlignment = TXA.Center, TextColor3 = Theme.White,
+    accent(new("Frame", { Size = UDim2.fromOffset(2, 8), Position = UDim2.fromOffset(KB_TEXT_X - 2, 8), Parent = header }))
+    text(header, "Keybinds", {
+        Size = UDim2.new(1, -16, 1, -2), Position = UDim2.fromOffset(KB_TEXT_X + 6, 2),
+        TextXAlignment = TXA.Left, TextColor3 = Theme.White,
     })
-    divider(inner, UDim2.new(1, 0, 0, 1), UDim2.fromOffset(0, KB_HEADER))
+    divider(inner, UDim2.new(1, 0, 0, 1), UDim2.fromOffset(0, KB_TITLE))
     local body = new("Frame", {
-        Size = UDim2.new(1, 0, 1, -(KB_HEADER + 1)), Position = UDim2.fromOffset(0, KB_HEADER + 1),
+        Size = UDim2.new(1, 0, 1, -(KB_TITLE + 1)), Position = UDim2.fromOffset(0, KB_TITLE + 1),
         BackgroundTransparency = 1, Parent = inner,
     })
     makeDraggable(header, outer)
     Library.KeybindList = {
-        Frame = outer, Body = body, Labels = {}, Rows = 1,
+        Frame = outer, Body = body, Labels = {}, Rows = 0,
         MinWidth = minW, OnlyActive = Config.KeybindListOnlyActive,
     }
 end
@@ -614,8 +618,11 @@ function Library:_FitKeybindList()
             widest = math.max(widest, lbl.TextBounds.X)
         end
     end
-    local w = math.max(kl.MinWidth, math.ceil(widest) + KB_TEXT_X + KB_HPAD * 2 + 2)
-    local h = KB_HEADER + 1 + KB_VPAD * 2 + math.max(kl.Rows, 1) * KB_ROW + 2
+    local w = math.max(kl.MinWidth, math.ceil(widest) + KB_TEXT_X * 2 + 2)
+    local h = KB_TITLE + 1 + 2
+    if kl.Rows > 0 then
+        h = KB_TITLE + 1 + KB_PAD + kl.Rows * KB_ROW + KB_PAD + 2
+    end
     kl.Frame.Size = UDim2.fromOffset(w, h)
 end
 
@@ -627,38 +634,20 @@ function Library:RefreshKeybindList()
     end
     kl.Labels = {}
     local count = 0
-
-    local function addRow(str, active)
-        count += 1
-        local row = new("Frame", {
-            Size = UDim2.new(1, 0, 0, KB_ROW), BackgroundTransparency = 1,
-            Position = UDim2.fromOffset(0, KB_VPAD + (count - 1) * KB_ROW), Parent = kl.Body,
-        })
-        if active then
-            new("Frame", {
-                Size = UDim2.fromOffset(2, 8), Position = UDim2.fromOffset(KB_HPAD, 3),
-                BackgroundColor3 = Theme.Accent, Parent = row,
-            })
-        end
-        local lbl = text(row, str, {
-            Size = UDim2.new(1, -(KB_HPAD * 2 + KB_TEXT_X), 1, 0),
-            Position = UDim2.fromOffset(KB_HPAD + KB_TEXT_X, 0),
-            TextColor3 = active and Theme.White or Theme.TextDim,
-        })
-        table.insert(kl.Labels, lbl)
-        lbl:GetPropertyChangedSignal("TextBounds"):Connect(function() self:_FitKeybindList() end)
-    end
-
     for _, kb in ipairs(self.Keybinds) do
         if kb.Key ~= nil then
             local active = kb:GetState()
             if active or not kl.OnlyActive then
-                addRow(string.format("[%s] %s (%s)", keyName(kb.Key), kb.Name, kb.Mode), active)
+                count += 1
+                local lbl = text(kl.Body, string.format("[%s] %s (%s)", keyName(kb.Key), kb.Name, kb.Mode), {
+                    Size = UDim2.new(1, -KB_TEXT_X, 0, KB_ROW),
+                    Position = UDim2.fromOffset(KB_TEXT_X, KB_PAD + (count - 1) * KB_ROW),
+                    TextColor3 = active and Theme.Accent or Theme.TextDim,
+                })
+                table.insert(kl.Labels, lbl)
+                lbl:GetPropertyChangedSignal("TextBounds"):Connect(function() self:_FitKeybindList() end)
             end
         end
-    end
-    if count == 0 then
-        addRow(kl.OnlyActive and "no active keybinds" or "nothing bound", false)
     end
     kl.Rows = count
     self:_FitKeybindList()
