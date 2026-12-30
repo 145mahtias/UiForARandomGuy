@@ -3,12 +3,15 @@
 
     Style:
       * sharp corners everywhere (no UICorner)
-      * every outline (windows, groupboxes, sliders, fields, watermark, keybind list)
-        is a smooth white -> dark gradient
+      * windows, groupboxes, buttons, dropdowns, inputs, watermark and keybind list
+        use a smooth white -> dark gradient outline
+      * toggle boxes and sliders are FLAT: solid outline, solid accent fill, no gradient
+        (Config.FlatControlBorders = false brings the gradient outline back on those two)
+      * one accent color drives every highlight (Config.Accent / Library:SetAccent)
       * font: ProggyClean, 12px (see Config.FontFileName / Config.FontUrl)
-      * watermark and keybind list share the same frame style
-      * keybind list sits horizontally centered, above the middle of the screen
-        (Config.KeybindListPosition)
+      * watermark and keybind list share one panel style (accent top line, soft body gradient)
+      * keybind list: three aligned columns (state square, name, [key] mode),
+        horizontally centered above the middle of the screen (Config.KeybindListPosition)
 
     Executor functions used if present (everything else falls back):
       gethui, getgenv, writefile, isfile, isfolder, makefolder, getcustomasset, syn.protect_gui
@@ -42,13 +45,17 @@ local Config = {
     FontSize = 12,
     GuiName = "ImUI",
     ToggleKey = Enum.KeyCode.RightShift, -- show/hide windows
+    Accent = Color3.fromRGB(120, 160, 255),
     BorderRotation = 45,                 -- gradient angle of outlines (degrees)
     AnimateBorder = false,               -- slowly rotate outline gradients
+    FlatControlBorders = true,           -- toggle boxes and sliders: solid outline, no gradient
     WatermarkText = "ImUI",
     WatermarkFps = true,
+    WatermarkTime = true,
     WatermarkPosition = UDim2.fromOffset(10, 10),
     KeybindListAnchor = Vector2.new(0.5, 0),
     KeybindListPosition = UDim2.fromScale(0.5, 0.3), -- centered, above the middle
+    KeybindListMinWidth = 150,
     KeybindListOnlyActive = false,       -- true: list only keybinds that are currently on
 }
 
@@ -60,17 +67,24 @@ if type(genv.ImUIConfig) == "table" then
 end
 
 local Theme = {
-    Background = Color3.fromRGB(12, 12, 12),
+    Background = Color3.fromRGB(13, 13, 13),
+    BackgroundTop = Color3.fromRGB(23, 23, 23),
     Surface = Color3.fromRGB(18, 18, 18),
-    Field = Color3.fromRGB(26, 26, 26),
-    FieldHover = Color3.fromRGB(38, 38, 38),
-    Text = Color3.fromRGB(225, 225, 225),
-    TextDim = Color3.fromRGB(125, 125, 125),
+    SurfaceTop = Color3.fromRGB(25, 25, 25),
+    Dark = Color3.fromRGB(10, 10, 10),
+    Field = Color3.fromRGB(27, 27, 27),
+    FieldHover = Color3.fromRGB(40, 40, 40),
+    Text = Color3.fromRGB(215, 215, 215),
+    TextDim = Color3.fromRGB(130, 130, 130),
+    TextFaint = Color3.fromRGB(85, 85, 85),
     White = Color3.new(1, 1, 1),
     Black = Color3.new(0, 0, 0),
+    Accent = Config.Accent,
+    Outline = Color3.fromRGB(58, 58, 58),       -- flat outline (toggle box, slider)
+    OutlineHover = Color3.fromRGB(125, 125, 125),
+    Off = Color3.fromRGB(52, 52, 52),
     GradientLight = Color3.new(1, 1, 1),
     GradientDark = Color3.fromRGB(22, 22, 22),
-    FillDark = Color3.fromRGB(70, 70, 70),
 }
 
 local AS = Enum.AutomaticSize
@@ -139,7 +153,6 @@ local function smoothSequence(from, to, steps)
 end
 
 local BorderSequence = smoothSequence(Theme.GradientLight, Theme.GradientDark, 8)
-local FillSequence = smoothSequence(Theme.White, Theme.FillDark, 8)
 
 local HueSequence = ColorSequence.new({
     ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
@@ -198,6 +211,10 @@ local function text(parent, str, props)
     }, props))
 end
 
+local function esc(s)
+    return (tostring(s):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
+
 local function tween(inst, duration, props)
     TweenService:Create(inst, TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
 end
@@ -213,6 +230,16 @@ local function gradient(frame, sequence, rotation, track)
     return g
 end
 
+-- subtle vertical body gradient (dark, not an outline)
+local function softFill(frame, top, bottom)
+    frame.BackgroundColor3 = Theme.White
+    local g = Instance.new("UIGradient")
+    g.Color = ColorSequence.new(top, bottom)
+    g.Rotation = 90
+    g.Parent = frame
+    return g
+end
+
 local function padding(parent, l, r, t, b)
     return new("UIPadding", {
         PaddingLeft = UDim.new(0, l), PaddingRight = UDim.new(0, r),
@@ -221,12 +248,26 @@ local function padding(parent, l, r, t, b)
     })
 end
 
--- 1px gradient outline: returns the gradient frame (outer) and the frame that holds content (inner).
+-- everything that follows the accent color
+local AccentRefs = {}
+
+-- sliders currently gliding toward their value; stepped once per frame by the frame loop
+local Animating = {}
+
+local function accent(inst, prop)
+    prop = prop or "BackgroundColor3"
+    inst[prop] = Theme.Accent
+    table.insert(AccentRefs, { inst = inst, prop = prop })
+    return inst
+end
+
+-- 1px outline: returns the outline frame (outer) and the frame that holds content (inner).
+-- props.Flat = true -> solid outline, no gradient.
 local function bordered(parent, props, rotation)
     props = props or {}
     local auto = props.AutomaticSize or AS.None
     local outer = new("Frame", {
-        BackgroundColor3 = Theme.White,
+        BackgroundColor3 = props.Flat and Theme.Outline or Theme.White,
         Size = props.Size or UDim2.new(),
         Position = props.Position or UDim2.new(),
         AnchorPoint = props.AnchorPoint or Vector2.zero,
@@ -235,7 +276,9 @@ local function bordered(parent, props, rotation)
         ZIndex = props.ZIndex or 1,
         Parent = parent,
     })
-    gradient(outer, BorderSequence, rotation or Config.BorderRotation, true)
+    if not props.Flat then
+        gradient(outer, BorderSequence, rotation or Config.BorderRotation, true)
+    end
     padding(outer, 1, 1, 1, 1)
     local ax = auto == AS.X or auto == AS.XY
     local ay = auto == AS.Y or auto == AS.XY
@@ -245,6 +288,15 @@ local function bordered(parent, props, rotation)
         AutomaticSize = auto,
         Parent = outer,
     })
+    return outer, inner
+end
+
+-- panel used by watermark and keybind list: outline + soft body + accent top line
+local function makePanel(props)
+    local outer, inner = bordered(Library.ScreenGui, props)
+    softFill(inner, Theme.BackgroundTop, Theme.Background)
+    local line = new("Frame", { Size = UDim2.new(1, 0, 0, 2), ZIndex = 5, Parent = outer })
+    accent(line)
     return outer, inner
 end
 
@@ -292,6 +344,29 @@ local function popupPosition(anchor, w, h)
         y = anchor.AbsolutePosition.Y - h - 2
     end
     return UDim2.fromOffset(x, y)
+end
+
+-- Grows a popup open (downwards, or upwards when it had to flip above its anchor)
+-- and returns a function that shrinks it closed and destroys it.
+local function animatePopup(pop, w, h, finalPos, anchorY)
+    local up = finalPos.Y.Offset < anchorY
+    pop.ClipsDescendants = true
+    if up then
+        pop.AnchorPoint = Vector2.new(0, 1)
+        pop.Position = UDim2.fromOffset(finalPos.X.Offset, finalPos.Y.Offset + h)
+    else
+        pop.Position = finalPos
+    end
+    pop.Size = UDim2.fromOffset(w, 0)
+    TweenService:Create(pop, TweenInfo.new(0.18, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+        Size = UDim2.fromOffset(w, h),
+    }):Play()
+    return function()
+        TweenService:Create(pop, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+            Size = UDim2.fromOffset(w, 0),
+        }):Play()
+        task.delay(0.13, function() pop:Destroy() end)
+    end
 end
 
 ----------------------------------------------------------------------
@@ -356,7 +431,9 @@ function Library:ClosePopup()
         if p.OnClose then
             p.OnClose()
         end
-        if p.Frame then
+        if p.Close then
+            p.Close()
+        elseif p.Frame then
             p.Frame:Destroy()
         end
     end
@@ -444,17 +521,19 @@ end)
 -- Watermark
 ----------------------------------------------------------------------
 do
-    local outer, inner = bordered(screenGui, {
+    local outer, inner = makePanel({
         AutomaticSize = AS.XY,
         Position = Config.WatermarkPosition,
     })
     outer.Active = true
-    padding(inner, 6, 6, 3, 3)
-    local label = text(inner, "", { Size = UDim2.new(), AutomaticSize = AS.XY })
+    padding(inner, 9, 9, 6, 4)
+    local label = text(inner, "", {
+        Size = UDim2.new(), AutomaticSize = AS.XY, RichText = true, TextColor3 = Theme.Text,
+    })
     makeDraggable(outer, outer)
     Library.Watermark = {
         Frame = outer, Label = label, Text = Config.WatermarkText,
-        ShowFps = Config.WatermarkFps, Fps = nil,
+        ShowFps = Config.WatermarkFps, ShowTime = Config.WatermarkTime, Fps = nil,
     }
 end
 
@@ -462,11 +541,16 @@ function Library:_UpdateWatermark(fps)
     local w = self.Watermark
     if not w then return end
     w.Fps = fps or w.Fps
-    local str = w.Text
+    local parts = {
+        string.format('<font color="#%s">%s</font>', Theme.Accent:ToHex(), esc(w.Text)),
+    }
     if w.ShowFps and w.Fps then
-        str = string.format("%s | %d fps", str, w.Fps)
+        parts[#parts + 1] = string.format("%d fps", w.Fps)
     end
-    w.Label.Text = str
+    if w.ShowTime then
+        parts[#parts + 1] = os.date("%H:%M:%S")
+    end
+    w.Label.Text = table.concat(parts, '  <font color="#555555">|</font>  ')
 end
 
 function Library:SetWatermark(str)
@@ -481,36 +565,65 @@ end
 Library:_UpdateWatermark()
 
 ----------------------------------------------------------------------
--- Keybind list (same frame style as the watermark, above the middle)
+-- Keybind list (same panel style as the watermark, above the middle)
+--   [state square]  name          [key] mode
+-- Three columns auto-size independently, so rows always line up.
 ----------------------------------------------------------------------
 do
-    local outer, inner = bordered(screenGui, {
+    local outer, inner = makePanel({
         AutomaticSize = AS.XY,
         Position = Config.KeybindListPosition,
         AnchorPoint = Config.KeybindListAnchor,
     })
-    new("UISizeConstraint", { MinSize = Vector2.new(150, 0), Parent = inner })
+    new("UISizeConstraint", { MinSize = Vector2.new(Config.KeybindListMinWidth, 0), Parent = inner })
     new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = inner })
-    local header = text(inner, "keybinds", {
-        Size = UDim2.new(1, 0, 0, 18), TextXAlignment = TXA.Center, LayoutOrder = 1, Active = true,
+
+    local header = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, LayoutOrder = 1, Active = true, Parent = inner,
+    })
+    text(header, "keybinds", {
+        Size = UDim2.new(1, 0, 1, -2), Position = UDim2.fromOffset(0, 2),
+        TextXAlignment = TXA.Center, TextColor3 = Theme.White,
     })
     divider(inner, UDim2.new(1, 0, 0, 1)).LayoutOrder = 2
-    local rows = new("Frame", {
-        Size = UDim2.new(), AutomaticSize = AS.XY, BackgroundTransparency = 1,
-        LayoutOrder = 3, Visible = false, Parent = inner,
+
+    local body = new("Frame", {
+        Size = UDim2.new(), AutomaticSize = AS.XY, BackgroundTransparency = 1, LayoutOrder = 3, Parent = inner,
     })
-    padding(rows, 6, 6, 4, 4)
-    new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = rows })
+    padding(body, 9, 9, 6, 6)
+    new("UIListLayout", {
+        FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8),
+        SortOrder = Enum.SortOrder.LayoutOrder, Parent = body,
+    })
+
+    local function column(order, fixedWidth)
+        local col = new("Frame", {
+            Size = UDim2.fromOffset(fixedWidth or 0, 0),
+            AutomaticSize = fixedWidth and AS.Y or AS.XY,
+            BackgroundTransparency = 1, LayoutOrder = order, Parent = body,
+        })
+        new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = col })
+        return col
+    end
+
     makeDraggable(header, outer)
-    Library.KeybindList = { Frame = outer, Rows = rows, OnlyActive = Config.KeybindListOnlyActive }
+    Library.KeybindList = {
+        Frame = outer,
+        Dots = column(1, 6),
+        Names = column(2),
+        Keys = column(3),
+        OnlyActive = Config.KeybindListOnlyActive,
+    }
 end
 
 function Library:RefreshKeybindList()
     local kl = self.KeybindList
     if not kl then return end
-    for _, c in ipairs(kl.Rows:GetChildren()) do
-        if c:IsA("TextLabel") then
-            c:Destroy()
+    for _, col in ipairs({ kl.Dots, kl.Names, kl.Keys }) do
+        for _, c in ipairs(col:GetChildren()) do
+            if not c:IsA("UIListLayout") then
+                c:Destroy()
+            end
         end
     end
     local count = 0
@@ -519,15 +632,30 @@ function Library:RefreshKeybindList()
             local active = kb:GetState()
             if active or not kl.OnlyActive then
                 count += 1
-                text(kl.Rows, string.format("[%s] %s (%s)", keyName(kb.Key), kb.Name, kb.Mode:lower()), {
-                    Size = UDim2.new(), AutomaticSize = AS.XY,
+                local cell = new("Frame", {
+                    Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1, LayoutOrder = count, Parent = kl.Dots,
+                })
+                new("Frame", {
+                    Size = UDim2.fromOffset(6, 6), AnchorPoint = Vector2.new(0.5, 0.5),
+                    Position = UDim2.fromScale(0.5, 0.5),
+                    BackgroundColor3 = active and Theme.Accent or Theme.Off, Parent = cell,
+                })
+                text(kl.Names, kb.Name, {
+                    Size = UDim2.fromOffset(0, 14), AutomaticSize = AS.X, LayoutOrder = count,
                     TextColor3 = active and Theme.White or Theme.TextDim,
-                    LayoutOrder = count,
+                })
+                text(kl.Keys, string.format("[%s] %s", keyName(kb.Key), kb.Mode:lower()), {
+                    Size = UDim2.fromOffset(0, 14), AutomaticSize = AS.X, LayoutOrder = count,
+                    TextColor3 = active and Theme.Accent or Theme.TextFaint,
                 })
             end
         end
     end
-    kl.Rows.Visible = count > 0
+    if count == 0 then
+        text(kl.Names, kl.OnlyActive and "no active keybinds" or "nothing bound", {
+            Size = UDim2.fromOffset(0, 14), AutomaticSize = AS.X, TextColor3 = Theme.TextFaint,
+        })
+    end
 end
 
 function Library:SetKeybindListVisible(v)
@@ -536,6 +664,22 @@ end
 
 function Library:SetKeybindListOnlyActive(v)
     self.KeybindList.OnlyActive = v and true or false
+    self:RefreshKeybindList()
+end
+
+Library:RefreshKeybindList()
+
+function Library:SetAccent(color)
+    Theme.Accent = color
+    for i = #AccentRefs, 1, -1 do
+        local r = AccentRefs[i]
+        if r.inst.Parent then
+            r.inst[r.prop] = color
+        else
+            table.remove(AccentRefs, i)
+        end
+    end
+    self:_UpdateWatermark()
     self:RefreshKeybindList()
 end
 
@@ -557,6 +701,7 @@ local function attachKeybind(owner, right, name, idx, info)
 
     local function refreshText()
         btn.Text = "[" .. keyName(kb.Key) .. "]"
+        btn.TextColor3 = Theme.TextDim
     end
 
     function kb:GetState()
@@ -569,7 +714,7 @@ local function attachKeybind(owner, right, name, idx, info)
     function kb:SetActive(v)
         v = v and true or false
         if owner and owner.Type == "Toggle" then
-            owner:SetValue(v)
+            owner:SetValue(v) -- the toggle's Changed hook below fires this keybind's callbacks
         elseif self.State ~= v then
             self.State = v
             fire(self, v)
@@ -608,15 +753,25 @@ local function attachKeybind(owner, right, name, idx, info)
     end
 
     btn.MouseButton1Click:Connect(function()
+        local other = Library.Listening
+        if other and other ~= kb then
+            Library.Listening = nil
+            other:SetKey(other.Key)
+        end
         Library.Listening = kb
         btn.Text = "[...]"
+        btn.TextColor3 = Theme.Accent
     end)
     btn.MouseButton2Click:Connect(function()
         local i = table.find(MODES, kb.Mode) or 1
         kb:SetMode(MODES[i % #MODES + 1])
     end)
-    btn.MouseEnter:Connect(function() btn.TextColor3 = Theme.White end)
-    btn.MouseLeave:Connect(function() btn.TextColor3 = Theme.TextDim end)
+    btn.MouseEnter:Connect(function()
+        if Library.Listening ~= kb then btn.TextColor3 = Theme.White end
+    end)
+    btn.MouseLeave:Connect(function()
+        if Library.Listening ~= kb then btn.TextColor3 = Theme.TextDim end
+    end)
 
     refreshText()
     table.insert(Library.Keybinds, kb)
@@ -625,6 +780,9 @@ local function attachKeybind(owner, right, name, idx, info)
     end
     if owner then
         owner.Keybind = kb
+        if owner.Type == "Toggle" then
+            table.insert(owner.Changed, function(v) fire(kb, v) end)
+        end
     end
     if kb.Mode == "Always" then
         kb:SetActive(true)
@@ -643,7 +801,7 @@ local function attachColorPicker(owner, right, idx, info)
     cp.H, cp.S, cp.V = default:ToHSV()
     cp.Value = default
 
-    local swatchOuter, swatchInner = bordered(right, { Size = UDim2.fromOffset(18, 10), LayoutOrder = 1 })
+    local swatchOuter, swatchInner = bordered(right, { Size = UDim2.fromOffset(20, 10), LayoutOrder = 1 })
     swatchInner.BackgroundColor3 = default
     local hit = new("TextButton", {
         Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", ZIndex = 2, Parent = swatchInner,
@@ -677,14 +835,14 @@ local function attachColorPicker(owner, right, idx, info)
         end
         Library:ClosePopup()
 
-        local w, h = 150, 118
+        local w, h = 152, 132
         local pop, pin = bordered(Library.PopupHolder, {
             Size = UDim2.fromOffset(w, h), Position = popupPosition(swatchOuter, w, h),
         })
         pin.BackgroundColor3 = Theme.Surface
 
         local sv = new("Frame", {
-            Position = UDim2.fromOffset(6, 6), Size = UDim2.fromOffset(120, 100),
+            Position = UDim2.fromOffset(6, 6), Size = UDim2.fromOffset(122, 100),
             BackgroundColor3 = Color3.fromHSV(cp.H, 1, 1), Parent = pin,
         })
         local white = new("Frame", {
@@ -702,7 +860,7 @@ local function attachColorPicker(owner, right, idx, info)
         new("UIStroke", { Color = Theme.White, Thickness = 1, Parent = svMark })
 
         local hue = new("Frame", {
-            Position = UDim2.fromOffset(132, 6), Size = UDim2.fromOffset(12, 100),
+            Position = UDim2.fromOffset(134, 6), Size = UDim2.fromOffset(12, 100),
             BackgroundColor3 = Theme.White, Parent = pin,
         })
         new("UIGradient", { Color = HueSequence, Rotation = 90, Parent = hue })
@@ -712,10 +870,16 @@ local function attachColorPicker(owner, right, idx, info)
         })
         new("UIStroke", { Color = Theme.Black, Thickness = 1, Parent = hueMark })
 
+        local hex = text(pin, "", {
+            Position = UDim2.fromOffset(6, 110), Size = UDim2.new(1, -12, 0, 16),
+            TextXAlignment = TXA.Center, TextColor3 = Theme.TextDim,
+        })
+
         local function refresh()
             sv.BackgroundColor3 = Color3.fromHSV(cp.H, 1, 1)
             svMark.Position = UDim2.fromScale(cp.S, 1 - cp.V)
             hueMark.Position = UDim2.fromScale(0, cp.H)
+            hex.Text = "#" .. cp.Value:ToHex():upper()
         end
         refresh()
         cp._refresh = refresh
@@ -766,15 +930,6 @@ function Groupbox:_Next()
     return self.Count
 end
 
-local function stack(self)
-    local holder = new("Frame", {
-        Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AS.Y, BackgroundTransparency = 1,
-        LayoutOrder = self:_Next(), Parent = self.Container,
-    })
-    new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder, Parent = holder })
-    return holder
-end
-
 local function makeRow(self, height)
     local row = new("Frame", {
         Size = UDim2.new(1, 0, 0, height), BackgroundTransparency = 1,
@@ -789,7 +944,7 @@ local function makeRow(self, height)
         FillDirection = Enum.FillDirection.Horizontal,
         HorizontalAlignment = Enum.HorizontalAlignment.Right,
         VerticalAlignment = Enum.VerticalAlignment.Center,
-        Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder, Parent = right,
+        Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder, Parent = right,
     })
     return row, right
 end
@@ -823,6 +978,7 @@ function Groupbox:AddDivider()
     divider(holder, UDim2.new(1, 0, 0, 1), UDim2.fromOffset(0, 2))
 end
 
+-- Flat toggle box: solid outline, solid accent fill, no gradient.
 function Groupbox:AddToggle(idx, info)
     info = info or {}
     local t = {
@@ -830,23 +986,43 @@ function Groupbox:AddToggle(idx, info)
         Changed = {}, Callback = info.Callback,
     }
     local row, right = makeRow(self, 14)
-    local _, boxInner = bordered(row, { Size = UDim2.fromOffset(10, 10), Position = UDim2.fromOffset(0, 2) })
+    local box, boxInner = bordered(row, {
+        Size = UDim2.fromOffset(12, 12), Position = UDim2.fromOffset(0, 1), Flat = Config.FlatControlBorders,
+    })
     boxInner.BackgroundColor3 = Theme.Field
     local fill = new("Frame", {
         Size = UDim2.new(1, -2, 1, -2), Position = UDim2.fromOffset(1, 1),
-        BackgroundColor3 = Theme.White, Visible = false, Parent = boxInner,
+        BackgroundTransparency = 1, Parent = boxInner,
     })
-    gradient(fill, FillSequence, 90, false)
-    local lbl = text(row, t.Text, { Size = UDim2.new(1, -16, 1, 0), Position = UDim2.fromOffset(16, 0) })
+    accent(fill)
+    local lbl = text(row, t.Text, {
+        Size = UDim2.new(1, -18, 1, 0), Position = UDim2.fromOffset(18, 0), TextColor3 = Theme.TextDim,
+    })
     local hit = new("TextButton", {
         Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", ZIndex = 2, Parent = row,
     })
+
+    local hovered = false
+    local function paint(animate)
+        local labelColor = hovered and Theme.White or (t.Value and Theme.Text or Theme.TextDim)
+        local fillT = t.Value and 0 or 1
+        if animate then
+            tween(lbl, 0.1, { TextColor3 = labelColor })
+            tween(fill, 0.12, { BackgroundTransparency = fillT })
+            if Config.FlatControlBorders then
+                tween(box, 0.1, { BackgroundColor3 = hovered and Theme.OutlineHover or Theme.Outline })
+            end
+        else
+            lbl.TextColor3 = labelColor
+            fill.BackgroundTransparency = fillT
+        end
+    end
 
     function t:SetValue(v, silent)
         v = v and true or false
         if self.Value == v then return end
         self.Value = v
-        fill.Visible = v
+        paint(true)
         if self.Keybind then
             Library:RefreshKeybindList()
         end
@@ -860,13 +1036,13 @@ function Groupbox:AddToggle(idx, info)
     end
 
     hit.MouseButton1Click:Connect(function() t:SetValue(not t.Value) end)
-    hit.MouseEnter:Connect(function() lbl.TextColor3 = Theme.White end)
-    hit.MouseLeave:Connect(function() lbl.TextColor3 = Theme.Text end)
+    hit.MouseEnter:Connect(function() hovered = true; paint(true) end)
+    hit.MouseLeave:Connect(function() hovered = false; paint(true) end)
 
     if info.Default then
         t.Value = true
-        fill.Visible = true
     end
+    paint(false)
     if idx then
         Library.Toggles[idx] = t
     end
@@ -874,8 +1050,9 @@ function Groupbox:AddToggle(idx, info)
 end
 
 function Groupbox:AddButton(str, callback)
-    local holder = stack(self)
-    local _, inner = bordered(holder, { Size = UDim2.new(1, 0, 0, 18) })
+    local outer, inner = bordered(self.Container, {
+        Size = UDim2.new(1, 0, 0, 22), LayoutOrder = self:_Next(),
+    })
     inner.BackgroundColor3 = Theme.Field
     local btn = new("TextButton", {
         Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = str,
@@ -883,14 +1060,23 @@ function Groupbox:AddButton(str, callback)
     })
     local obj = { Type = "Button", Callback = callback, Changed = {} }
     function obj:SetText(t) btn.Text = t end
-    btn.MouseEnter:Connect(function() tween(inner, 0.1, { BackgroundColor3 = Theme.FieldHover }) end)
-    btn.MouseLeave:Connect(function() tween(inner, 0.1, { BackgroundColor3 = Theme.Field }) end)
+    btn.MouseEnter:Connect(function()
+        tween(inner, 0.1, { BackgroundColor3 = Theme.FieldHover })
+        tween(btn, 0.1, { TextColor3 = Theme.White })
+    end)
+    btn.MouseLeave:Connect(function()
+        tween(inner, 0.1, { BackgroundColor3 = Theme.Field })
+        tween(btn, 0.1, { TextColor3 = Theme.Text })
+    end)
+    btn.MouseButton1Down:Connect(function() inner.BackgroundColor3 = Theme.Off end)
+    btn.MouseButton1Up:Connect(function() tween(inner, 0.1, { BackgroundColor3 = Theme.FieldHover }) end)
     btn.MouseButton1Click:Connect(function()
         if obj.Callback then task.spawn(obj.Callback) end
     end)
     return obj
 end
 
+-- Flat slider: name left, value right, thin bar with solid accent fill, no gradient.
 function Groupbox:AddSlider(idx, info)
     info = info or {}
     local s = {
@@ -901,26 +1087,50 @@ function Groupbox:AddSlider(idx, info)
     }
     s.Value = math.clamp(info.Default or s.Min, s.Min, s.Max)
 
-    local holder = stack(self)
-    local _, inner = bordered(holder, { Size = UDim2.new(1, 0, 0, 16) })
-    inner.BackgroundColor3 = Theme.Field
+    local row = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 27), BackgroundTransparency = 1,
+        LayoutOrder = self:_Next(), Parent = self.Container,
+    })
+    local nameLbl = text(row, s.Text, { Size = UDim2.new(1, 0, 0, 12), TextColor3 = Theme.TextDim })
+    local valueLbl = text(row, "", {
+        Size = UDim2.new(1, 0, 0, 12), TextXAlignment = TXA.Right, TextColor3 = Theme.Text,
+    })
+    local bar, barInner = bordered(row, {
+        Size = UDim2.new(1, 0, 0, 11), Position = UDim2.fromOffset(0, 16), Flat = Config.FlatControlBorders,
+    })
+    barInner.BackgroundColor3 = Theme.Field
     local fill = new("Frame", {
-        Size = UDim2.fromScale(0, 1), BackgroundColor3 = Theme.White, ZIndex = 2, Parent = inner,
+        Size = UDim2.fromScale(0, 1), ZIndex = 2, Parent = barInner,
     })
-    gradient(fill, FillSequence, 0, false)
-    local lbl = text(inner, "", {
-        Size = UDim2.fromScale(1, 1), TextXAlignment = TXA.Center,
-        TextStrokeColor3 = Theme.Black, TextStrokeTransparency = 0.4, ZIndex = 3,
-    })
+    accent(fill)
     local hit = new("TextButton", {
-        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", ZIndex = 4, Parent = inner,
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", ZIndex = 4, Parent = row,
     })
 
-    local function render()
+    local function pctOf(v)
         local range = s.Max - s.Min
-        local pct = range > 0 and (s.Value - s.Min) / range or 0
-        fill.Size = UDim2.fromScale(pct, 1)
-        lbl.Text = string.format("%s: %." .. s.Rounding .. "f%s", s.Text, s.Value, s.Suffix)
+        return range > 0 and (v - s.Min) / range or 0
+    end
+    s.Shown = pctOf(s.Value) -- what the fill currently displays (0..1), glides toward the value
+    fill.Size = UDim2.fromScale(s.Shown, 1)
+
+    -- exponential smoothing, frame-rate independent; returns true once settled
+    function s:_Step(dt)
+        local target = pctOf(self.Value)
+        local diff = target - self.Shown
+        if math.abs(diff) < 0.0005 then
+            self.Shown = target
+            fill.Size = UDim2.fromScale(target, 1)
+            return true
+        end
+        self.Shown += diff * (1 - math.exp(-math.min(dt, 0.1) * 20))
+        fill.Size = UDim2.fromScale(self.Shown, 1)
+        return false
+    end
+
+    local function render()
+        valueLbl.Text = string.format("%." .. s.Rounding .. "f%s", s.Value, s.Suffix)
+        Animating[s] = true
     end
 
     function s:SetValue(v, silent)
@@ -942,13 +1152,32 @@ function Groupbox:AddSlider(idx, info)
         table.insert(self.Changed, fn)
     end
 
+    local hovered, dragging = false, false
+    local function paintHover()
+        local on = hovered or dragging
+        tween(nameLbl, 0.1, { TextColor3 = on and Theme.White or Theme.TextDim })
+        if Config.FlatControlBorders then
+            tween(bar, 0.1, { BackgroundColor3 = on and Theme.OutlineHover or Theme.Outline })
+        end
+    end
+    hit.MouseEnter:Connect(function() hovered = true; paintHover() end)
+    hit.MouseLeave:Connect(function() hovered = false; paintHover() end)
+
     hit.MouseButton1Down:Connect(function()
+        dragging = true
+        paintHover()
         local function update(m)
-            local pct = math.clamp((m.X - inner.AbsolutePosition.X) / math.max(inner.AbsoluteSize.X, 1), 0, 1)
+            local pct = math.clamp((m.X - barInner.AbsolutePosition.X) / math.max(barInner.AbsoluteSize.X, 1), 0, 1)
             s:SetValue(s.Min + pct * (s.Max - s.Min))
         end
         Library.ActiveDrag = update
         update(UserInputService:GetMouseLocation())
+    end)
+    connect(UserInputService.InputEnded, function(input)
+        if dragging and input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = false
+            paintHover()
+        end
     end)
 
     render()
@@ -982,17 +1211,23 @@ function Groupbox:AddDropdown(idx, info)
     end
     setInitial()
 
-    local holder = stack(self)
-    if info.Text then
-        text(holder, info.Text, { Size = UDim2.new(1, 0, 0, 12), TextColor3 = Theme.TextDim, LayoutOrder = 1 })
+    local hasTitle = info.Text ~= nil
+    local row = new("Frame", {
+        Size = UDim2.new(1, 0, 0, hasTitle and 34 or 20), BackgroundTransparency = 1,
+        LayoutOrder = self:_Next(), Parent = self.Container,
+    })
+    if hasTitle then
+        text(row, info.Text, { Size = UDim2.new(1, 0, 0, 12), TextColor3 = Theme.TextDim })
     end
-    local outer, inner = bordered(holder, { Size = UDim2.new(1, 0, 0, 18), LayoutOrder = 2 })
+    local outer, inner = bordered(row, {
+        Size = UDim2.new(1, 0, 0, 20), Position = UDim2.fromOffset(0, hasTitle and 14 or 0),
+    })
     inner.BackgroundColor3 = Theme.Field
     local valueLbl = text(inner, "", {
-        Size = UDim2.new(1, -22, 1, 0), Position = UDim2.fromOffset(6, 0), TextTruncate = Enum.TextTruncate.AtEnd,
+        Size = UDim2.new(1, -24, 1, 0), Position = UDim2.fromOffset(7, 0), TextTruncate = Enum.TextTruncate.AtEnd,
     })
-    text(inner, "v", {
-        Size = UDim2.new(0, 12, 1, 0), Position = UDim2.new(1, -14, 0, 0),
+    local arrow = text(inner, "v", {
+        Size = UDim2.new(0, 14, 1, 0), Position = UDim2.new(1, -16, 0, 0),
         TextXAlignment = TXA.Center, TextColor3 = Theme.TextDim,
     })
     local btn = new("TextButton", {
@@ -1047,14 +1282,15 @@ function Groupbox:AddDropdown(idx, info)
         local count = #d.Values
         if count == 0 then return end
         local rows = math.min(count, 8)
-        local w, h = outer.AbsoluteSize.X, rows * 16 + 2
+        local w, h = outer.AbsoluteSize.X, rows * 18 + 2
         local pop, pin = bordered(Library.PopupHolder, {
-            Size = UDim2.fromOffset(w, h), Position = popupPosition(outer, w, h),
+            Size = UDim2.fromOffset(w, 0),
         })
         pin.BackgroundColor3 = Theme.Field
+        local closePopup = animatePopup(pop, w, h, popupPosition(outer, w, h), outer.AbsolutePosition.Y)
         local list = new("ScrollingFrame", {
-            Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
-            CanvasSize = UDim2.fromOffset(0, count * 16), ScrollBarThickness = 2,
+            Size = UDim2.new(1, 0, 0, rows * 18), BackgroundTransparency = 1,
+            CanvasSize = UDim2.fromOffset(0, count * 18), ScrollBarThickness = 2,
             ScrollBarImageColor3 = Theme.TextDim, Parent = pin,
         })
         local items = {}
@@ -1062,17 +1298,19 @@ function Groupbox:AddDropdown(idx, info)
             for value, item in pairs(items) do
                 local selected
                 if d.Multi then selected = d.Value[value] else selected = d.Value == value end
-                item.TextColor3 = selected and Theme.White or Theme.TextDim
+                item.TextColor3 = selected and Theme.Accent or Theme.TextDim
             end
         end
         for i, value in ipairs(d.Values) do
             local item = new("TextButton", {
-                Text = tostring(value), BackgroundTransparency = 1, TextXAlignment = TXA.Left,
-                Size = UDim2.new(1, 0, 0, 16), Position = UDim2.fromOffset(0, (i - 1) * 16),
-                TextColor3 = Theme.TextDim, Parent = list,
+                Text = tostring(value), BackgroundColor3 = Theme.FieldHover, BackgroundTransparency = 1,
+                TextXAlignment = TXA.Left, Size = UDim2.new(1, 0, 0, 18),
+                Position = UDim2.fromOffset(0, (i - 1) * 18), TextColor3 = Theme.TextDim, Parent = list,
             })
-            padding(item, 6, 0, 0, 0)
+            padding(item, 8, 0, 0, 0)
             items[value] = item
+            item.MouseEnter:Connect(function() item.BackgroundTransparency = 0 end)
+            item.MouseLeave:Connect(function() item.BackgroundTransparency = 1 end)
             item.MouseButton1Click:Connect(function()
                 if d.Multi then
                     local nv = {}
@@ -1087,7 +1325,11 @@ function Groupbox:AddDropdown(idx, info)
             end)
         end
         paint()
-        Library.OpenPopup = { Frame = pop, Owner = outer, Key = d }
+        arrow.Text = "^"
+        Library.OpenPopup = {
+            Frame = pop, Owner = outer, Key = d, Close = closePopup,
+            OnClose = function() arrow.Text = "v" end,
+        }
     end)
 
     display()
@@ -1100,17 +1342,28 @@ end
 function Groupbox:AddInput(idx, info)
     info = info or {}
     local o = { Type = "Input", Value = info.Default or "", Changed = {}, Callback = info.Callback }
-    local holder = stack(self)
-    if info.Text then
-        text(holder, info.Text, { Size = UDim2.new(1, 0, 0, 12), TextColor3 = Theme.TextDim, LayoutOrder = 1 })
+    local hasTitle = info.Text ~= nil
+    local row = new("Frame", {
+        Size = UDim2.new(1, 0, 0, hasTitle and 34 or 20), BackgroundTransparency = 1,
+        LayoutOrder = self:_Next(), Parent = self.Container,
+    })
+    if hasTitle then
+        text(row, info.Text, { Size = UDim2.new(1, 0, 0, 12), TextColor3 = Theme.TextDim })
     end
-    local _, inner = bordered(holder, { Size = UDim2.new(1, 0, 0, 18), LayoutOrder = 2 })
+    local _, inner = bordered(row, {
+        Size = UDim2.new(1, 0, 0, 20), Position = UDim2.fromOffset(0, hasTitle and 14 or 0),
+    })
     inner.BackgroundColor3 = Theme.Field
     local box = new("TextBox", {
-        Size = UDim2.new(1, -12, 1, 0), Position = UDim2.fromOffset(6, 0), BackgroundTransparency = 1,
-        Text = o.Value, PlaceholderText = info.Placeholder or "", PlaceholderColor3 = Theme.TextDim,
+        Size = UDim2.new(1, -14, 1, 0), Position = UDim2.fromOffset(7, 0), BackgroundTransparency = 1,
+        Text = o.Value, PlaceholderText = info.Placeholder or "", PlaceholderColor3 = Theme.TextFaint,
         TextColor3 = Theme.Text, TextXAlignment = TXA.Left, ClearTextOnFocus = false, Parent = inner,
     })
+    local focusLine = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1), ZIndex = 2,
+        Visible = false, Parent = inner,
+    })
+    accent(focusLine)
 
     function o:SetValue(v, silent)
         self.Value = tostring(v)
@@ -1119,7 +1372,13 @@ function Groupbox:AddInput(idx, info)
     end
     function o:OnChanged(fn) table.insert(self.Changed, fn) end
 
+    box.Focused:Connect(function()
+        focusLine.Visible = true
+        tween(inner, 0.1, { BackgroundColor3 = Theme.FieldHover })
+    end)
     box.FocusLost:Connect(function()
+        focusLine.Visible = false
+        tween(inner, 0.1, { BackgroundColor3 = Theme.Field })
         local t = box.Text
         if info.Numeric and not tonumber(t) then
             box.Text = o.Value
@@ -1144,7 +1403,7 @@ local function newColumn(parent, size, position)
         CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
         ScrollBarThickness = 2, ScrollBarImageColor3 = Theme.TextDim, Parent = parent,
     })
-    new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = col })
+    new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = col })
     return col
 end
 
@@ -1152,17 +1411,24 @@ local function newGroupbox(column, name)
     local _, inner = bordered(column, {
         Size = UDim2.new(1, -4, 0, 0), AutomaticSize = AS.Y, LayoutOrder = #column:GetChildren(),
     })
-    inner.BackgroundColor3 = Theme.Surface
+    softFill(inner, Theme.SurfaceTop, Theme.Surface)
     new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = inner })
-    local title = text(inner, name, { Size = UDim2.new(1, 0, 0, 18), LayoutOrder = 1, TextColor3 = Theme.White })
-    padding(title, 6, 0, 0, 0)
+
+    local title = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, LayoutOrder = 1, Parent = inner,
+    })
+    accent(new("Frame", { Size = UDim2.fromOffset(2, 8), Position = UDim2.fromOffset(7, 6), Parent = title }))
+    text(title, name, {
+        Size = UDim2.new(1, -16, 1, 0), Position = UDim2.fromOffset(15, 0), TextColor3 = Theme.White,
+    })
     divider(inner, UDim2.new(1, 0, 0, 1)).LayoutOrder = 2
+
     local container = new("Frame", {
         Size = UDim2.new(1, 0, 0, 0), AutomaticSize = AS.Y, BackgroundTransparency = 1,
         LayoutOrder = 3, Parent = inner,
     })
-    padding(container, 6, 6, 6, 6)
-    new("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder, Parent = container })
+    padding(container, 8, 8, 7, 8)
+    new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = container })
     return setmetatable({ Container = container, Name = name, Count = 0 }, Groupbox)
 end
 
@@ -1175,36 +1441,54 @@ function Library:CreateWindow(info)
         math.floor((vp.X - size.X) / 2), math.floor((vp.Y - size.Y) / 2))
 
     local outer, inner = bordered(screenGui, { Size = UDim2.fromOffset(size.X, size.Y), Position = pos })
+    softFill(inner, Theme.BackgroundTop, Theme.Background)
     win.Outer = outer
 
+    accent(new("Frame", { Size = UDim2.new(1, 0, 0, 2), ZIndex = 5, Parent = outer }))
+
     local titlebar = new("Frame", {
-        Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, Active = true, Parent = inner,
+        Size = UDim2.new(1, 0, 0, 25), BackgroundTransparency = 1, Active = true, Parent = inner,
     })
-    text(titlebar, info.Title or "ImUI", { Size = UDim2.new(1, -8, 1, 0), Position = UDim2.fromOffset(8, 0) })
-    divider(inner, UDim2.new(1, 0, 0, 1), UDim2.fromOffset(0, 20))
+    text(titlebar, info.Title or "ImUI", {
+        Size = UDim2.new(1, -20, 1, -2), Position = UDim2.fromOffset(10, 2), TextColor3 = Theme.White,
+    })
+    if self.ToggleKey then
+        text(titlebar, "[" .. keyName(self.ToggleKey) .. "] hide", {
+            Size = UDim2.new(1, -20, 1, -2), Position = UDim2.fromOffset(0, 2),
+            TextXAlignment = TXA.Right, TextColor3 = Theme.TextFaint,
+        })
+    end
+    divider(inner, UDim2.new(1, 0, 0, 1), UDim2.fromOffset(0, 25))
 
     local tabbar = new("Frame", {
-        Position = UDim2.fromOffset(0, 21), Size = UDim2.new(1, 0, 0, 20),
-        BackgroundTransparency = 1, Parent = inner,
+        Position = UDim2.fromOffset(0, 26), Size = UDim2.new(1, 0, 0, 22),
+        BackgroundColor3 = Theme.Dark, Parent = inner,
     })
-    new("UIListLayout", {
-        FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Parent = tabbar,
-    })
-    divider(inner, UDim2.new(1, 0, 0, 1), UDim2.fromOffset(0, 41))
+    divider(inner, UDim2.new(1, 0, 0, 1), UDim2.fromOffset(0, 48))
 
     local content = new("Frame", {
-        Position = UDim2.fromOffset(0, 42), Size = UDim2.new(1, 0, 1, -42),
+        Position = UDim2.fromOffset(0, 49), Size = UDim2.new(1, 0, 1, -49),
         BackgroundTransparency = 1, Parent = inner,
     })
-    padding(content, 6, 6, 6, 6)
+    padding(content, 8, 8, 8, 8)
 
     makeDraggable(titlebar, outer)
 
+    local function layoutTabs()
+        local n = #win.Tabs
+        for i, t in ipairs(win.Tabs) do
+            t.Button.Position = UDim2.fromScale((i - 1) / n, 0)
+            t.Button.Size = UDim2.fromScale(1 / n, 1)
+        end
+    end
+
     function win:SelectTab(tab)
+        self.Selected = tab
         for _, t in ipairs(self.Tabs) do
             local on = t == tab
             t.Page.Visible = on
             t.Underline.Visible = on
+            t.Button.BackgroundTransparency = on and 0 or 1
             t.Button.TextColor3 = on and Theme.White or Theme.TextDim
         end
         Library:ClosePopup()
@@ -1213,22 +1497,31 @@ function Library:CreateWindow(info)
     function win:AddTab(name)
         local tab = { Name = name, Window = self }
         tab.Button = new("TextButton", {
-            Text = "  " .. name .. "  ", TextColor3 = Theme.TextDim, BackgroundTransparency = 1,
-            AutomaticSize = AS.X, Size = UDim2.new(0, 0, 1, 0), LayoutOrder = #self.Tabs + 1, Parent = tabbar,
+            Text = name, TextColor3 = Theme.TextDim, BackgroundColor3 = Theme.Surface,
+            BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = tabbar,
         })
-        tab.Underline = divider(tab.Button, UDim2.new(1, 0, 0, 1), UDim2.new(0, 0, 1, -1))
-        tab.Underline.Visible = false
+        tab.Underline = accent(new("Frame", {
+            Size = UDim2.new(1, 0, 0, 2), Position = UDim2.new(0, 0, 1, -2), Visible = false, Parent = tab.Button,
+        }))
         tab.Page = new("Frame", {
             Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false, Parent = content,
         })
-        tab.Left = newColumn(tab.Page, UDim2.new(0.5, -3, 1, 0), UDim2.fromScale(0, 0))
-        tab.Right = newColumn(tab.Page, UDim2.new(0.5, -3, 1, 0), UDim2.new(0.5, 3, 0, 0))
+        tab.Left = newColumn(tab.Page, UDim2.new(0.5, -4, 1, 0), UDim2.fromScale(0, 0))
+        tab.Right = newColumn(tab.Page, UDim2.new(0.5, -4, 1, 0), UDim2.new(0.5, 4, 0, 0))
 
         function tab:AddLeftGroupbox(n) return newGroupbox(self.Left, n) end
         function tab:AddRightGroupbox(n) return newGroupbox(self.Right, n) end
 
         tab.Button.MouseButton1Click:Connect(function() win:SelectTab(tab) end)
+        tab.Button.MouseEnter:Connect(function()
+            if win.Selected ~= tab then tab.Button.TextColor3 = Theme.Text end
+        end)
+        tab.Button.MouseLeave:Connect(function()
+            if win.Selected ~= tab then tab.Button.TextColor3 = Theme.TextDim end
+        end)
+
         table.insert(self.Tabs, tab)
+        layoutTabs()
         if #self.Tabs == 1 then
             self:SelectTab(tab)
         end
@@ -1244,6 +1537,11 @@ function Library:Toggle(v)
     if v == nil then v = not self.Visible end
     self.Visible = v and true or false
     self:ClosePopup()
+    if self.Listening then
+        local kb = self.Listening
+        self.Listening = nil
+        kb:SetKey(kb.Key)
+    end
     for _, w in ipairs(self.Windows) do
         w.Outer.Visible = self.Visible
     end
@@ -1260,6 +1558,7 @@ function Library:Unload()
     end
     self.Listening = nil
     self.ActiveDrag = nil
+    table.clear(AccentRefs)
     if self.ScreenGui then
         self.ScreenGui:Destroy()
     end
@@ -1269,7 +1568,7 @@ function Library:Unload()
 end
 
 ----------------------------------------------------------------------
--- Frame loop: border animation, fps, gradient list pruning
+-- Frame loop: border animation, fps / clock, gradient list pruning
 ----------------------------------------------------------------------
 do
     local acc, frames = 0, 0
@@ -1279,6 +1578,11 @@ do
                 if g.Parent then
                     g.Rotation = (g.Rotation + dt * 30) % 360
                 end
+            end
+        end
+        for slider in pairs(Animating) do
+            if slider:_Step(dt) then
+                Animating[slider] = nil
             end
         end
         acc += dt
@@ -1299,3 +1603,4 @@ end
 genv.ImUI = Library
 
 return Library
+ 
